@@ -97,6 +97,7 @@ def _login_and_get_csrf(client: TestClient) -> str:
         follow_redirects=False,
     )
     assert resp.status_code == 303
+    assert "Max-Age=86400" in resp.headers.get("set-cookie", "")
     home = client.get("/")
     assert home.status_code == 200
     match = re.search(r'<meta name="csrf-token" content="([^"]+)"', home.text)

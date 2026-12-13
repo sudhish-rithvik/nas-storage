@@ -9,7 +9,7 @@ import time
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 SESSION_COOKIE_NAME = "nas_session"
-SESSION_MAX_AGE_SECONDS = 60 * 60 * 12  # 12 hours
+SESSION_MAX_AGE_SECONDS = 60 * 60 * 24  # 24 hours
 
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
