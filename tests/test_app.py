@@ -354,3 +354,30 @@ def test_drive_crud_preview_range_zip_and_xss_blocks():
     )
     assert del_resp.status_code == 200
     assert fake_ftp.deleted == [("/Photos", True, True)]
+
+
+def test_ftp_and_os_errors_return_502_not_500():
+    import ftplib
+
+    class FailingFtpClient(FakeFtpClient):
+        def list_dir(self, raw_path):
+            raise TimeoutError("Connection timed out")
+
+        def create_dir(self, raw_dir, folder_name):
+            raise ftplib.error_perm("550 Permission denied")
+
+    app = create_app(settings=_make_settings(), ftp_client=FailingFtpClient())
+    client = TestClient(app)
+    csrf = _login_and_get_csrf(client)
+
+    list_resp = client.get("/api/files?path=/")
+    assert list_resp.status_code == 502
+    assert "Connection timed out" in list_resp.json()["detail"]
+
+    mkdir_resp = client.post(
+        "/api/mkdir",
+        headers={"X-CSRF-Token": csrf},
+        json={"path": "/", "name": "Test"},
+    )
+    assert mkdir_resp.status_code == 502
+    assert "550 Permission denied" in mkdir_resp.json()["detail"]
