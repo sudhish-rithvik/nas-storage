@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>NAS Storage</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-brand">
+        <div class="brand-icon small" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="4" width="18" height="6" rx="2"></rect>
+            <rect x="3" y="14" width="18" height="6" rx="2"></rect>
+            <circle cx="7.5" cy="7" r="1"></circle>
+            <circle cx="7.5" cy="17" r="1"></circle>
+          </svg>
+        </div>
+        <span>NAS Storage</span>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="user-badge">{{ username }}</span>
+        <form method="post" action="/logout" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-ghost">Sign out</button>
+        </form>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="toolbar">
+      <nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb"></nav>
+
+      <div class="toolbar-controls">
+        <input
+          id="searchInput"
+          type="search"
+          class="search-input"
+          placeholder="Filter files..."
+          aria-label="Filter files"
+        >
+        <button id="refreshBtn" type="button" class="btn btn-secondary">Refresh</button>
+        <button id="mkdirBtn" type="button" class="btn btn-secondary">New Folder</button>
+        <label class="btn btn-primary upload-label">
+          Upload
+          <input id="fileInput" type="file" multiple hidden>
+        </label>
+      </div>
+    </section>
+
+    <div id="dropZone" class="drop-zone">
+      <div id="statusBanner" class="status-banner hidden" role="status"></div>
+
+      <div class="table-wrap">
+        <table class="file-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th class="col-size">Size</th>
+              <th class="col-date">Modified</th>
+              <th class="col-actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="fileList">
+            <tr>
+              <td colspan="4" class="empty-cell">Loading...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
