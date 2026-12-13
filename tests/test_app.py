@@ -207,3 +207,25 @@ def test_ftp_error_returns_502_not_500():
     resp = client.get("/api/files?path=/")
     assert resp.status_code == 502
     assert "425 Can't open data connection" in resp.json()["detail"]
+
+
+def test_preview_endpoint_uses_safe_inline_mime_types():
+    app = create_app(settings=_make_settings(), ftp_client=FakeFtpClient())
+    client = TestClient(app)
+    _login_and_get_csrf(client)
+
+    txt_preview = client.get("/api/preview?path=/notes.txt")
+    assert txt_preview.status_code == 200
+    assert txt_preview.headers["content-disposition"].startswith("inline;")
+    assert txt_preview.headers["content-type"].startswith("text/plain")
+    assert txt_preview.headers["x-content-type-options"] == "nosniff"
+
+    # HTML/SVG must be served as text/plain inline to prevent stored XSS
+    html_preview = client.get("/api/preview?path=/page.html")
+    assert html_preview.status_code == 200
+    assert html_preview.headers["content-type"].startswith("text/plain")
+
+    # Unknown binary extensions must fall back to attachment
+    bin_preview = client.get("/api/preview?path=/archive.exe")
+    assert bin_preview.status_code == 200
+    assert bin_preview.headers["content-disposition"].startswith("attachment;")

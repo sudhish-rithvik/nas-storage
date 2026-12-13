@@ -3,23 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Sign In · NAS Storage</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2">
+  <title>Sign In · Bala's Home</title>
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
+  <link rel="stylesheet" href="/static/styles.css?v=3">
 </head>
 <body class="auth-body">
   <main class="auth-card">
     <div class="auth-brand">
-      <div class="brand-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-          <rect x="3" y="4" width="18" height="6" rx="2"></rect>
-          <rect x="3" y="14" width="18" height="6" rx="2"></rect>
-          <circle cx="7.5" cy="7" r="1"></circle>
-          <circle cx="7.5" cy="17" r="1"></circle>
-        </svg>
-      </div>
+      <img src="/static/logo.svg" alt="Bala's Home logo" class="auth-logo">
       <div>
-        <h1>NAS Storage</h1>
-        <p>Sign in to access your drive</p>
+        <h1>Bala's Home</h1>
+        <p>Personal Cloud Drive</p>
       </div>
     </div>
 
@@ -54,6 +48,14 @@
 
       <button type="submit" class="btn btn-primary btn-full">Sign In</button>
     </form>
+
+    <div class="auth-footer">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <rect x="5" y="11" width="14" height="10" rx="2"></rect>
+        <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+      </svg>
+      <span>Protected session · HTTPS</span>
+    </div>
   </main>
 </body>
 </html>

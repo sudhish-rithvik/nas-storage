@@ -27,6 +27,39 @@ APP_DIR = Path(__file__).resolve().parent
 FTP_ERRORS = (*ftplib.all_errors, OSError)
 templates = Jinja2Templates(directory=str(APP_DIR / "templates"))
 
+_SAFE_PREVIEW_MIME_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".pdf": "application/pdf",
+}
+
+_TEXT_PREVIEW_EXTENSIONS: set[str] = {
+    ".txt", ".md", ".json", ".csv", ".log", ".py", ".js", ".ts",
+    ".css", ".html", ".htm", ".xml", ".yaml", ".yml", ".ini", ".conf",
+    ".sh", ".bat", ".ps1", ".sql", ".svg", ".env",
+}
+
+
+def _safe_preview_media_type(filename: str) -> tuple[str, bool]:
+    """Return (media_type, is_inline_safe) for a filename, preventing XSS."""
+    ext = Path(filename).suffix.lower()
+    if ext in _SAFE_PREVIEW_MIME_TYPES:
+        return _SAFE_PREVIEW_MIME_TYPES[ext], True
+    if ext in _TEXT_PREVIEW_EXTENSIONS:
+        return "text/plain; charset=utf-8", True
+    return "application/octet-stream", False
+
 
 class MkdirRequest(BaseModel):
     path: str = "/"
@@ -71,7 +104,7 @@ def create_app(
     sessions = SessionManager(cfg.session_secret)
     rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
 
-    app = FastAPI(title="NAS Storage", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="Bala's Home", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
 
     @app.middleware("http")
@@ -80,11 +113,17 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if cfg.cookie_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "style-src 'self' 'unsafe-inline'; "
             "script-src 'self'; "
-            "img-src 'self' data:; "
+            "img-src 'self' data: blob:; "
+            "media-src 'self' blob:; "
+            "frame-src 'self'; "
+            "object-src 'none'; "
             "frame-ancestors 'none'; "
             "base-uri 'self'; "
             "form-action 'self'"
@@ -227,6 +266,31 @@ def create_app(
             "Cache-Control": "no-store",
         }
         return StreamingResponse(stream, media_type="application/octet-stream", headers=headers)
+
+    @app.get("/api/preview")
+    def preview_file(
+        path: str,
+        session: SessionData = Depends(require_api_session),
+    ) -> StreamingResponse:
+        try:
+            filename, stream = nas_client.stream_download(path)
+        except InvalidPathError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except FTP_ERRORS as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to preview file from NAS: {exc}",
+            ) from exc
+
+        media_type, is_inline_safe = _safe_preview_media_type(filename)
+        disposition = "inline" if is_inline_safe else "attachment"
+        encoded_name = quote(filename)
+        headers = {
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{encoded_name}",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+        return StreamingResponse(stream, media_type=media_type, headers=headers)
 
     @app.post("/api/upload")
     def upload_file(
