@@ -4,234 +4,78 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>My Drive · NAS Drive</title>
+  <title>NAS Storage</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body class="app-body">
-  <!-- Mobile Sidebar Backdrop -->
-  <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
-
-  <!-- Top Header -->
-  <header class="drive-header">
-    <div class="header-left">
-      <button id="menuToggleBtn" type="button" class="icon-btn mobile-only" aria-label="Open menu">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M3 6h18M3 12h18M3 18h18" stroke-linecap="round"/>
-        </svg>
-      </button>
-      <button id="brandHomeBtn" type="button" class="brand-btn">
-        <span class="drive-logo small" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none">
-            <path d="M8.5 3.5h7l5.5 9.5-3.5 6H6.5L3 13l5.5-9.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-            <path d="M8.5 3.5L15 15m-9-2h14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-brand">
+        <div class="brand-icon small" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="4" width="18" height="6" rx="2"></rect>
+            <rect x="3" y="14" width="18" height="6" rx="2"></rect>
+            <circle cx="7.5" cy="7" r="1"></circle>
+            <circle cx="7.5" cy="17" r="1"></circle>
           </svg>
-        </span>
-        <span class="brand-title">NAS Drive</span>
-      </button>
-    </div>
-
-    <div class="header-search">
-      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <circle cx="11" cy="11" r="7"></circle>
-        <path d="M20 20l-3.5-3.5" stroke-linecap="round"></path>
-      </svg>
-      <input
-        id="searchInput"
-        type="search"
-        placeholder="Search in Drive"
-        aria-label="Search files in current folder"
-      >
-      <button id="clearSearchBtn" type="button" class="icon-btn-sm hidden" aria-label="Clear search">✕</button>
-    </div>
-
-    <div class="header-right">
-      <button id="viewToggleBtn" type="button" class="icon-btn" title="Toggle Grid / List view" aria-label="Toggle Grid or List view">
-        <span id="viewToggleIcon">⊞</span>
-      </button>
-      <button id="themeToggleBtn" type="button" class="icon-btn" title="Toggle Light / Dark mode" aria-label="Toggle theme">
-        <span id="themeToggleIcon">🌙</span>
-      </button>
-      <button id="securityBtn" type="button" class="icon-btn" title="Security & Protocols" aria-label="Security status">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M12 3l7 3v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z" stroke-linejoin="round"/>
-          <path d="M9.5 12.5l2 2 3.5-4" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
-      <div class="account-wrap">
-        <button id="accountBtn" type="button" class="avatar-btn" title="{{ username }}">
-          {{ username[:1]|upper }}
-        </button>
-        <div id="accountMenu" class="popover-menu hidden">
-          <div class="account-meta">
-            <div class="account-name">{{ username }}</div>
-            <div class="account-auth">Auth: {{ auth_method }}</div>
-          </div>
-          <div class="menu-divider"></div>
-          <form method="post" action="/logout">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="menu-item danger">Sign out</button>
-          </form>
         </div>
+        <span>NAS Storage</span>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="user-badge">{{ username }}</span>
+        <form method="post" action="/logout" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-ghost">Sign out</button>
+        </form>
       </div>
     </div>
   </header>
 
-  <div class="drive-shell">
-    <!-- Left Navigation Sidebar -->
-    <aside id="sidebar" class="drive-sidebar">
-      <div class="new-btn-wrap">
-        <button id="newMenuBtn" type="button" class="btn-new">
-          <span class="plus-icon">+</span>
-          <span>New</span>
-        </button>
-        <div id="newMenu" class="popover-menu left-aligned hidden">
-          <button type="button" id="menuNewFolder" class="menu-item">📁 New folder</button>
-          <div class="menu-divider"></div>
-          <button type="button" id="menuUploadFiles" class="menu-item">📄 File upload</button>
-          <button type="button" id="menuUploadFolder" class="menu-item">🗂️ Folder upload</button>
-        </div>
+  <main class="container">
+    <section class="toolbar">
+      <nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumb"></nav>
+
+      <div class="toolbar-controls">
+        <input
+          id="searchInput"
+          type="search"
+          class="search-input"
+          placeholder="Filter files..."
+          aria-label="Filter files"
+        >
+        <button id="refreshBtn" type="button" class="btn btn-secondary">Refresh</button>
+        <button id="mkdirBtn" type="button" class="btn btn-secondary">New Folder</button>
+        <label class="btn btn-primary upload-label">
+          Upload
+          <input id="fileInput" type="file" multiple hidden>
+        </label>
       </div>
+    </section>
 
-      <nav class="sidebar-nav" aria-label="Drive navigation">
-        <button type="button" class="nav-item active" data-filter="all">
-          <span>💾</span><span>My Drive</span>
-        </button>
-        <button type="button" class="nav-item" data-filter="image">
-          <span>🖼️</span><span>Images</span>
-        </button>
-        <button type="button" class="nav-item" data-filter="video">
-          <span>🎬</span><span>Videos</span>
-        </button>
-        <button type="button" class="nav-item" data-filter="audio">
-          <span>🎵</span><span>Audio</span>
-        </button>
-        <button type="button" class="nav-item" data-filter="document">
-          <span>📝</span><span>Documents</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <button id="sidebarSecurityBtn" type="button" class="sidebar-sec-card">
-          <div class="sec-title">🛡️ Security &amp; Protocols</div>
-          <div class="sec-sub">View active protections</div>
-        </button>
-        <div class="storage-pill">
-          <div class="storage-label">Router NAS Storage</div>
-          <div class="storage-sub">500 GB Seagate · FTP Bridge</div>
-        </div>
-      </div>
-    </aside>
-
-    <!-- Main Drive Content -->
-    <main id="dropZone" class="drive-main">
-      <!-- Breadcrumb & Controls Bar -->
-      <div class="subbar">
-        <nav id="breadcrumbs" class="breadcrumbs" aria-label="Folder breadcrumbs"></nav>
-        <div class="subbar-controls">
-          <select id="sortSelect" class="sort-select" aria-label="Sort files">
-            <option value="name-asc">Name (A–Z)</option>
-            <option value="name-desc">Name (Z–A)</option>
-            <option value="size-desc">Size (Largest)</option>
-            <option value="size-asc">Size (Smallest)</option>
-            <option value="date-desc">Modified (Newest)</option>
-            <option value="type-asc">File Type</option>
-          </select>
-          <button id="refreshBtn" type="button" class="btn btn-secondary btn-sm">Refresh</button>
-        </div>
-      </div>
-
-      <!-- Multi-Select Action Bar -->
-      <div id="selectionBar" class="selection-bar hidden">
-        <div class="selection-left">
-          <button id="clearSelectionBtn" type="button" class="icon-btn-sm" aria-label="Clear selection">✕</button>
-          <span id="selectionCount">0 selected</span>
-        </div>
-        <div class="selection-actions">
-          <button id="selDownloadBtn" type="button" class="btn btn-secondary btn-sm">Download</button>
-          <button id="selMoveBtn" type="button" class="btn btn-secondary btn-sm">Move</button>
-          <button id="selRenameBtn" type="button" class="btn btn-secondary btn-sm">Rename</button>
-          <button id="selDeleteBtn" type="button" class="btn btn-danger btn-sm">Delete</button>
-        </div>
-      </div>
-
-      <!-- Status / Error Banner -->
+    <div id="dropZone" class="drop-zone">
       <div id="statusBanner" class="status-banner hidden" role="status"></div>
 
-      <!-- File Content Area -->
-      <div id="driveContent" class="drive-content">
-        <div class="empty-state">Loading your drive...</div>
+      <div class="table-wrap">
+        <table class="file-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th class="col-size">Size</th>
+              <th class="col-date">Modified</th>
+              <th class="col-actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="fileList">
+            <tr>
+              <td colspan="4" class="empty-cell">Loading...</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-
-      <!-- Drag Overlay -->
-      <div id="dragOverlay" class="drag-overlay hidden">
-        <div class="drag-box">
-          <div class="drag-icon">⬆️</div>
-          <div class="drag-title">Drop files to upload to current folder</div>
-        </div>
-      </div>
-    </main>
-  </div>
-
-  <!-- Mobile Floating Action Button -->
-  <button id="mobileFab" type="button" class="mobile-fab mobile-only" aria-label="New upload or folder">+</button>
-
-  <!-- Hidden File Inputs -->
-  <input id="fileInput" type="file" multiple hidden>
-  <input id="folderInput" type="file" webkitdirectory directory multiple hidden>
-
-  <!-- Hidden ZIP Download Form -->
-  <form id="zipForm" method="post" action="/api/download-zip" class="hidden">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" id="zipPathsInput" name="paths_json" value="[]">
-  </form>
-
-  <!-- Upload Queue Drawer -->
-  <section id="uploadPanel" class="upload-panel hidden" aria-label="Upload progress">
-    <div class="upload-panel-header">
-      <span id="uploadPanelTitle">Uploading...</span>
-      <button id="closeUploadPanel" type="button" class="icon-btn-sm" aria-label="Close upload panel">✕</button>
     </div>
-    <div id="uploadList" class="upload-list"></div>
-  </section>
+  </main>
 
-  <!-- File Preview Modal -->
-  <div id="previewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
-    <div class="preview-dialog">
-      <header class="preview-header">
-        <div class="preview-title-wrap">
-          <span id="previewIcon">📄</span>
-          <div>
-            <div id="previewTitle" class="preview-title">File</div>
-            <div id="previewMeta" class="preview-meta"></div>
-          </div>
-        </div>
-        <div class="preview-actions">
-          <button id="previewPrevBtn" type="button" class="btn btn-ghost btn-sm" title="Previous file">◀</button>
-          <button id="previewNextBtn" type="button" class="btn btn-ghost btn-sm" title="Next file">▶</button>
-          <a id="previewDownloadBtn" class="btn btn-primary btn-sm" href="#">Download</a>
-          <button id="previewCloseBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Close preview">✕</button>
-        </div>
-      </header>
-      <div id="previewBody" class="preview-body"></div>
-    </div>
-  </div>
-
-  <!-- Generic Action Modal (New Folder / Rename / Move / Delete / Security) -->
-  <div id="actionModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="actionModalTitle">
-    <div class="modal-card">
-      <header class="modal-card-header">
-        <h2 id="actionModalTitle">Action</h2>
-        <button id="actionModalClose" type="button" class="icon-btn-sm" aria-label="Close modal">✕</button>
-      </header>
-      <div id="actionModalBody" class="modal-card-body"></div>
-      <footer id="actionModalFooter" class="modal-card-footer"></footer>
-    </div>
-  </div>
-
-  <!-- Context Action Menu (for item ⋮ button) -->
-  <div id="itemContextMenu" class="popover-menu floating hidden"></div>
-
-  <!-- Toast -->
   <div id="toast" class="toast hidden" role="status"></div>
 
   <script src="/static/app.js" defer></script>
