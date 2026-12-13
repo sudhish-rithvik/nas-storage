@@ -6,7 +6,7 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>Bala's Home · My Drive</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=5">
 </head>
 <body class="drive-body">
   <header class="topbar">
@@ -107,9 +107,13 @@
             <circle cx="7.5" cy="7" r="1"></circle>
             <circle cx="7.5" cy="17" r="1"></circle>
           </svg>
-          <span>Seagate 500 GB NAS</span>
+          <span>Storage</span>
+          <span id="storagePercentBadge" class="storage-percent">--%</span>
         </div>
-        <div class="storage-sub">Protected HTTPS · Router FTP</div>
+        <div class="storage-track">
+          <div id="storageBar" class="storage-bar"></div>
+        </div>
+        <div id="storageSub" class="storage-sub">Calculating HDD usage...</div>
       </div>
     </aside>
 
@@ -199,6 +203,6 @@
 
   <div id="toast" class="toast hidden" role="status"></div>
 
-  <script src="/static/app.js?v=4" defer></script>
+  <script src="/static/app.js?v=5" defer></script>
 </body>
 </html>

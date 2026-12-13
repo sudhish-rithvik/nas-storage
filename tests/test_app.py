@@ -14,6 +14,7 @@ from app.ftp_client import (
     _DirectoryCache,
     normalize_remote_path,
     parse_list_line,
+    to_client_path,
 )
 from app.main import create_app
 
@@ -61,6 +62,14 @@ class FakeFtpClient:
     def delete_item(self, raw_path: str, is_dir: bool) -> None:
         self.deleted.append((raw_path, is_dir))
 
+    def get_storage_usage(self, force_refresh: bool = False) -> dict:
+        return {
+            "used_bytes": 125_000_000_000,
+            "total_bytes": 500_000_000_000,
+            "percent": 25.0,
+            "partial": False,
+        }
+
 
 def _make_settings() -> Settings:
     return Settings(
@@ -77,6 +86,7 @@ def _make_settings() -> Settings:
         ftp_tls=False,
         ftp_base_path="/",
         ftp_timeout=10,
+        storage_total_gb=500.0,
     )
 
 
@@ -278,3 +288,21 @@ def test_directory_cache_hit_and_invalidation():
     cache.invalidate("/usb1_1")
     assert cache.get("/usb1_1") is None
     assert cache.get("/usb1_1/sub") is None
+
+
+def test_base_path_mapping_and_storage_endpoint():
+    assert normalize_remote_path("/", "/usb1_1") == "/usb1_1"
+    assert normalize_remote_path("/pictures", "/usb1_1") == "/usb1_1/pictures"
+    assert to_client_path("/usb1_1", "/usb1_1") == "/"
+    assert to_client_path("/usb1_1/pictures", "/usb1_1") == "/pictures"
+
+    app = create_app(settings=_make_settings(), ftp_client=FakeFtpClient())
+    client = TestClient(app)
+    _login_and_get_csrf(client)
+
+    storage_resp = client.get("/api/storage")
+    assert storage_resp.status_code == 200
+    data = storage_resp.json()
+    assert data["percent"] == 25.0
+    assert data["used_bytes"] == 125_000_000_000
+    assert data["total_bytes"] == 500_000_000_000

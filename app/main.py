@@ -275,6 +275,23 @@ def create_app(
 
         return JSONResponse(payload, headers=headers)
 
+    @app.get("/api/storage")
+    def storage_usage(
+        refresh: bool = False,
+        session: SessionData = Depends(require_api_session),
+    ) -> JSONResponse:
+        try:
+            usage = nas_client.get_storage_usage(force_refresh=refresh)
+        except FTP_ERRORS as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to calculate HDD storage: {exc}",
+            ) from exc
+        return JSONResponse(
+            usage,
+            headers={"Cache-Control": "no-cache" if refresh else "private, max-age=120"},
+        )
+
     @app.get("/api/download")
     def download_file(
         path: str,

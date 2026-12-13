@@ -522,8 +522,39 @@ body {
   color: var(--primary);
 }
 
+.storage-percent {
+  margin-left: auto;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.storage-track {
+  margin-top: 8px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e6ebf2;
+  overflow: hidden;
+}
+
+.storage-bar {
+  height: 100%;
+  width: 0%;
+  background: var(--primary);
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+
+.storage-bar.high {
+  background: #e37400;
+}
+
+.storage-bar.critical {
+  background: var(--danger);
+}
+
 .storage-sub {
-  margin-top: 4px;
+  margin-top: 6px;
   font-size: 0.76rem;
   color: var(--muted);
 }

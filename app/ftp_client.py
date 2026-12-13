@@ -43,7 +43,7 @@ class FtpEntry:
 
 
 def normalize_remote_path(raw_path: str | None, base_path: str = "/") -> str:
-    """Normalize a user-supplied path and ensure it stays within base_path."""
+    """Normalize a client-supplied relative path into an absolute FTP path under base_path."""
     candidate = (raw_path or "/").strip()
     if "\x00" in candidate or "\\" in candidate:
         raise InvalidPathError("Invalid characters in path.")
@@ -60,6 +60,19 @@ def normalize_remote_path(raw_path: str | None, base_path: str = "/") -> str:
     if joined != base and not joined.startswith(f"{base}/"):
         raise InvalidPathError("Path escapes configured base directory.")
     return joined
+
+
+def to_client_path(ftp_path: str, base_path: str = "/") -> str:
+    """Strip base_path prefix so the frontend always sees paths relative to My Drive ('/')."""
+    base = base_path.rstrip("/") or "/"
+    if base == "/":
+        return ftp_path or "/"
+    if ftp_path == base:
+        return "/"
+    prefix = f"{base}/"
+    if ftp_path.startswith(prefix):
+        return f"/{ftp_path[len(prefix):]}"
+    return ftp_path
 
 
 def sanitize_filename(name: str) -> str:
@@ -187,6 +200,8 @@ class FtpNasClient:
         self._pool_lock = threading.Lock()
         self._pool: list[tuple[float, ftplib.FTP]] = []
         self._mlsd_supported: bool | None = None
+        self._storage_lock = threading.Lock()
+        self._storage_cache: tuple[float, dict] | None = None
 
     def _open_new_connection(self) -> ftplib.FTP:
         ftp: ftplib.FTP = (
@@ -284,32 +299,103 @@ class FtpNasClient:
                 entries.append(parsed)
         return entries
 
+    def _list_raw(self, ftp: ftplib.FTP, ftp_path: str) -> list[FtpEntry]:
+        if self._mlsd_supported is False:
+            raw_entries = self._fetch_list(ftp, ftp_path)
+        else:
+            try:
+                raw_entries = self._fetch_mlsd(ftp, ftp_path)
+                self._mlsd_supported = True
+            except ftplib.error_perm:
+                self._mlsd_supported = False
+                raw_entries = self._fetch_list(ftp, ftp_path)
+        return [
+            FtpEntry(
+                name=e.name,
+                path=to_client_path(e.path, self._settings.ftp_base_path),
+                is_dir=e.is_dir,
+                size=e.size,
+                modified=e.modified,
+            )
+            for e in raw_entries
+        ]
+
     def list_dir(
         self,
         raw_path: str | None,
         force_refresh: bool = False,
     ) -> tuple[str, list[FtpEntry]]:
         """List directory contents sorted with folders first (cached by TTL)."""
-        path = normalize_remote_path(raw_path, self._settings.ftp_base_path)
+        ftp_path = normalize_remote_path(raw_path, self._settings.ftp_base_path)
+        client_path = to_client_path(ftp_path, self._settings.ftp_base_path)
         if not force_refresh:
-            cached = self._cache.get(path)
+            cached = self._cache.get(ftp_path)
             if cached is not None:
-                return path, cached
+                return client_path, cached
 
         with self._connect() as ftp:
-            if self._mlsd_supported is False:
-                entries = self._fetch_list(ftp, path)
-            else:
-                try:
-                    entries = self._fetch_mlsd(ftp, path)
-                    self._mlsd_supported = True
-                except ftplib.error_perm:
-                    self._mlsd_supported = False
-                    entries = self._fetch_list(ftp, path)
+            entries = self._list_raw(ftp, ftp_path)
 
         entries.sort(key=lambda item: (not item.is_dir, item.name.lower()))
-        self._cache.set(path, entries)
-        return path, entries
+        self._cache.set(ftp_path, entries)
+        return client_path, entries
+
+    def get_storage_usage(
+        self,
+        force_refresh: bool = False,
+        max_seconds: float = 8.0,
+        max_dirs: int = 300,
+    ) -> dict:
+        """Compute occupied storage bytes and percentage under ftp_base_path."""
+        now = time.monotonic()
+        with self._storage_lock:
+            if not force_refresh and self._storage_cache is not None:
+                expires_at, cached_usage = self._storage_cache
+                if now < expires_at:
+                    return dict(cached_usage)
+
+        root_ftp = normalize_remote_path("/", self._settings.ftp_base_path)
+        used_bytes = 0
+        scanned_dirs = 0
+        partial = False
+        deadline = time.monotonic() + max_seconds
+        pending = [root_ftp]
+
+        with self._connect() as ftp:
+            while pending:
+                if scanned_dirs >= max_dirs or time.monotonic() >= deadline:
+                    partial = True
+                    break
+                current_ftp = pending.pop(0)
+                scanned_dirs += 1
+                try:
+                    raw_entries = (
+                        self._fetch_list(ftp, current_ftp)
+                        if self._mlsd_supported is False
+                        else self._fetch_mlsd(ftp, current_ftp)
+                    )
+                except ftplib.error_perm:
+                    self._mlsd_supported = False
+                    raw_entries = self._fetch_list(ftp, current_ftp)
+
+                for item in raw_entries:
+                    if item.is_dir:
+                        if item.name not in {"$RECYCLE.BIN", "System Volume Information"}:
+                            pending.append(item.path)
+                    else:
+                        used_bytes += item.size
+
+        total_bytes = max(int(self._settings.storage_total_gb * 1_000_000_000), 1)
+        percent = min(round((used_bytes / total_bytes) * 100, 1), 100.0)
+        usage = {
+            "used_bytes": used_bytes,
+            "total_bytes": total_bytes,
+            "percent": percent,
+            "partial": partial,
+        }
+        with self._storage_lock:
+            self._storage_cache = (time.monotonic() + 300, dict(usage))
+        return usage
 
     def stream_download(self, raw_path: str) -> tuple[str, Iterator[bytes]]:
         """Stream a remote file in chunks without buffering the whole file in RAM."""
@@ -359,7 +445,9 @@ class FtpNasClient:
         with self._connect() as ftp:
             ftp.storbinary(f"STOR {remote_path}", file_obj, blocksize=65536)
         self._cache.invalidate(directory)
-        return remote_path
+        with self._storage_lock:
+            self._storage_cache = None
+        return to_client_path(remote_path, self._settings.ftp_base_path)
 
     def create_dir(self, raw_dir: str | None, folder_name: str) -> str:
         """Create a new directory inside raw_dir."""
@@ -396,3 +484,5 @@ class FtpNasClient:
             else:
                 ftp.delete(target)
         self._cache.invalidate(parent)
+        with self._storage_lock:
+            self._storage_cache = None

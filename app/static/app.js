@@ -35,6 +35,9 @@
   const previewIcon = document.getElementById("previewIcon");
   const previewDownloadBtn = document.getElementById("previewDownloadBtn");
   const previewBody = document.getElementById("previewBody");
+  const storagePercentBadge = document.getElementById("storagePercentBadge");
+  const storageBar = document.getElementById("storageBar");
+  const storageSub = document.getElementById("storageSub");
 
   const HIDDEN_SYSTEM_NAMES = new Set(["$RECYCLE.BIN", "System Volume Information"]);
   const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
@@ -651,6 +654,23 @@
     previewBody.appendChild(fallback);
   }
 
+  async function loadStorageUsage(forceRefresh = false) {
+    if (!storageSub) return;
+    try {
+      const q = forceRefresh ? "?refresh=true" : "";
+      const data = await apiJson(`/api/storage${q}`);
+      const pct = Number(data.percent || 0);
+      storagePercentBadge.textContent = `${pct}%`;
+      storageBar.style.width = `${Math.max(pct, pct > 0 ? 2 : 0)}%`;
+      storageBar.classList.toggle("high", pct >= 75 && pct < 90);
+      storageBar.classList.toggle("critical", pct >= 90);
+      const prefix = data.partial ? "~" : "";
+      storageSub.textContent = `${prefix}${formatBytes(data.used_bytes)} of ${formatBytes(data.total_bytes)} used`;
+    } catch {
+      storageSub.textContent = "500 GB Seagate NAS";
+    }
+  }
+
   function closePreview() {
     previewModal.classList.add("hidden");
     previewBody.innerHTML = "";
@@ -756,6 +776,7 @@
       folderCache.delete(currentPath);
       showToast(`Uploaded ${fileList.length} file(s).`);
       await loadDirectory(currentPath, { forceRefresh: true });
+      loadStorageUsage(true);
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -809,6 +830,7 @@
       folderCache.delete(currentPath);
       showToast(`Deleted "${entry.name}".`);
       await loadDirectory(currentPath, { forceRefresh: true });
+      loadStorageUsage(true);
     } catch (err) {
       showToast(err.message);
     }
@@ -895,5 +917,5 @@
   });
 
   updateViewToggle();
-  loadDirectory("/");
+  loadDirectory("/").then(() => loadStorageUsage(false));
 })();

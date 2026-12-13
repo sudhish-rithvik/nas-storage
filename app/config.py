@@ -38,6 +38,7 @@ class Settings:
     ftp_tls: bool
     ftp_base_path: str
     ftp_timeout: int
+    storage_total_gb: float
 
 
 def load_settings() -> Settings:
@@ -71,4 +72,5 @@ def load_settings() -> Settings:
         ftp_tls=_parse_bool(os.getenv("FTP_TLS"), default=False),
         ftp_base_path=base_path.rstrip("/") or "/",
         ftp_timeout=int(os.getenv("FTP_TIMEOUT", "20")),
+        storage_total_gb=float(os.getenv("STORAGE_TOTAL_GB", "500")),
     )
