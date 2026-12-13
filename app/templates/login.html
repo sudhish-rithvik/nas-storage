@@ -5,57 +5,105 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sign In · Bala's Home</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=6">
 </head>
 <body class="auth-body">
-  <main class="auth-card">
-    <div class="auth-brand">
-      <img src="/static/logo.svg" alt="Bala's Home logo" class="auth-logo">
-      <div>
-        <h1>Bala's Home</h1>
-        <p>Personal Cloud Drive</p>
-      </div>
-    </div>
+  <div class="auth-bg-rings" aria-hidden="true"></div>
 
-    {% if error %}
-    <div class="alert alert-error" role="alert">{{ error }}</div>
-    {% endif %}
+  <header class="auth-topbar">
+    <a href="/login" class="auth-corner-brand">
+      <img src="/static/logo.svg" alt="Bala's Home logo" class="auth-corner-logo">
+      <span>Bala's Home</span>
+    </a>
+  </header>
 
-    <form method="post" action="/login" class="auth-form">
-      <div class="field">
-        <label for="username">Username</label>
-        <input
-          id="username"
-          name="username"
-          type="text"
-          value="{{ username }}"
-          autocomplete="username"
-          required
-          autofocus
-        >
+  <main class="auth-stage">
+    <section class="auth-card" aria-label="Sign in">
+      <div class="auth-hero-tile" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path>
+          <path d="M10 17l5-5-5-5"></path>
+          <path d="M15 12H3"></path>
+        </svg>
       </div>
 
-      <div class="field">
-        <label for="password">Password</label>
-        <input
-          id="password"
-          name="password"
-          type="password"
-          autocomplete="current-password"
-          required
-        >
+      <h1 class="auth-title">Sign in to Bala's Home</h1>
+      <p class="auth-subtitle">Access your personal Seagate NAS drive securely from anywhere.</p>
+
+      {% if error %}
+      <div class="alert alert-error" role="alert">{{ error }}</div>
+      {% endif %}
+
+      <form method="post" action="/login" class="auth-form">
+        <div class="input-pill-wrap">
+          <span class="input-leading-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+              <circle cx="12" cy="8" r="4"></circle>
+              <path d="M4 20a8 8 0 0 1 16 0"></path>
+            </svg>
+          </span>
+          <input
+            id="username"
+            name="username"
+            type="text"
+            class="input-pill"
+            placeholder="Username"
+            aria-label="Username"
+            value="{{ username }}"
+            autocomplete="username"
+            required
+            autofocus
+          >
+        </div>
+
+        <div class="input-pill-wrap">
+          <span class="input-leading-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+              <rect x="5" y="11" width="14" height="10" rx="2"></rect>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            </svg>
+          </span>
+          <input
+            id="password"
+            name="password"
+            type="password"
+            class="input-pill has-trailing"
+            placeholder="Password"
+            aria-label="Password"
+            autocomplete="current-password"
+            required
+          >
+          <button
+            id="togglePasswordBtn"
+            type="button"
+            class="input-trailing-btn"
+            aria-label="Show password"
+          >
+            <svg id="eyeClosedIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+              <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"></path>
+              <path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"></path>
+              <path d="m1 1 22 22"></path>
+            </svg>
+            <svg id="eyeOpenIcon" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+
+        <button type="submit" class="btn-dark-cta">Sign In</button>
+      </form>
+
+      <div class="auth-footer">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="5" y="11" width="14" height="10" rx="2"></rect>
+          <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+        </svg>
+        <span>Protected 24h session · HTTPS</span>
       </div>
-
-      <button type="submit" class="btn btn-primary btn-full">Sign In</button>
-    </form>
-
-    <div class="auth-footer">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-        <rect x="5" y="11" width="14" height="10" rx="2"></rect>
-        <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
-      </svg>
-      <span>Protected session · HTTPS</span>
-    </div>
+    </section>
   </main>
+
+  <script src="/static/login.js?v=6" defer></script>
 </body>
 </html>
