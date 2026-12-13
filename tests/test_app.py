@@ -8,7 +8,13 @@ import pytest
 
 from app.auth import hash_password, verify_password
 from app.config import Settings
-from app.ftp_client import FtpEntry, InvalidPathError, normalize_remote_path, parse_list_line
+from app.ftp_client import (
+    FtpEntry,
+    InvalidPathError,
+    _DirectoryCache,
+    normalize_remote_path,
+    parse_list_line,
+)
 from app.main import create_app
 
 
@@ -21,7 +27,13 @@ class FakeFtpClient:
         self.renamed: list[tuple[str, str]] = []
         self.deleted: list[tuple[str, bool]] = []
 
-    def list_dir(self, raw_path: str | None) -> tuple[str, list[FtpEntry]]:
+    def list_dir(
+        self,
+        raw_path: str | None,
+        force_refresh: bool = False,
+    ) -> tuple[str, list[FtpEntry]]:
+        self.list_calls = getattr(self, "list_calls", 0) + 1
+        self.last_force_refresh = force_refresh
         path = normalize_remote_path(raw_path, "/")
         return path, [
             FtpEntry(name="Photos", path="/Photos", is_dir=True, size=0, modified="Dec 13 20:15"),
@@ -197,7 +209,7 @@ def test_authenticated_crud_and_csrf_protection():
 
 def test_ftp_error_returns_502_not_500():
     class FailingFtpClient(FakeFtpClient):
-        def list_dir(self, raw_path: str | None):
+        def list_dir(self, raw_path: str | None, force_refresh: bool = False):
             raise ftplib.error_temp("425 Can't open data connection.")
 
     app = create_app(settings=_make_settings(), ftp_client=FailingFtpClient())
@@ -229,3 +241,40 @@ def test_preview_endpoint_uses_safe_inline_mime_types():
     bin_preview = client.get("/api/preview?path=/archive.exe")
     assert bin_preview.status_code == 200
     assert bin_preview.headers["content-disposition"].startswith("attachment;")
+
+
+def test_api_etag_304_and_static_cache_headers():
+    fake_ftp = FakeFtpClient()
+    app = create_app(settings=_make_settings(), ftp_client=fake_ftp)
+    client = TestClient(app)
+    _login_and_get_csrf(client)
+
+    first = client.get("/api/files?path=/")
+    assert first.status_code == 200
+    etag = first.headers.get("etag")
+    assert etag is not None
+    assert "private" in first.headers["cache-control"]
+    assert "stale-while-revalidate" in first.headers["cache-control"]
+
+    not_modified = client.get("/api/files?path=/", headers={"If-None-Match": etag})
+    assert not_modified.status_code == 304
+
+    forced = client.get("/api/files?path=/&refresh=true", headers={"If-None-Match": etag})
+    assert forced.status_code == 200
+    assert fake_ftp.last_force_refresh is True
+
+    static_resp = client.get("/static/styles.css?v=4")
+    assert static_resp.status_code == 200
+    assert "immutable" in static_resp.headers["cache-control"]
+
+
+def test_directory_cache_hit_and_invalidation():
+    cache = _DirectoryCache(ttl_seconds=30, max_entries=10)
+    entries = [FtpEntry(name="a.txt", path="/usb1_1/a.txt", is_dir=False, size=5, modified="")]
+    cache.set("/usb1_1", entries)
+    cache.set("/usb1_1/sub", entries)
+
+    assert cache.get("/usb1_1") == entries
+    cache.invalidate("/usb1_1")
+    assert cache.get("/usb1_1") is None
+    assert cache.get("/usb1_1/sub") is None

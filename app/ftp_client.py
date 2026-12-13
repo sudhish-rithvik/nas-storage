@@ -1,5 +1,6 @@
-"""FTP client wrapper with path sanitization, directory parsing, and streaming."""
+"""FTP client wrapper with connection pooling, directory caching, and streaming."""
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import ftplib
@@ -7,6 +8,7 @@ import posixpath
 import queue
 import re
 import threading
+import time
 from typing import BinaryIO, Iterator
 
 from app.config import Settings
@@ -126,67 +128,187 @@ def _format_mlsd_time(raw_modify: str | None) -> str:
     )
 
 
+class _DirectoryCache:
+    """Thread-safe bounded TTL cache for FTP directory listings."""
+
+    def __init__(self, ttl_seconds: int = 45, max_entries: int = 128) -> None:
+        self._ttl = ttl_seconds
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
+        self._store: OrderedDict[str, tuple[float, list[FtpEntry]]] = OrderedDict()
+
+    def get(self, path: str) -> list[FtpEntry] | None:
+        now = time.monotonic()
+        with self._lock:
+            item = self._store.get(path)
+            if item is None:
+                return None
+            expires_at, entries = item
+            if now >= expires_at:
+                self._store.pop(path, None)
+                return None
+            self._store.move_to_end(path)
+            return list(entries)
+
+    def set(self, path: str, entries: list[FtpEntry]) -> None:
+        expires_at = time.monotonic() + self._ttl
+        with self._lock:
+            self._store[path] = (expires_at, list(entries))
+            self._store.move_to_end(path)
+            while len(self._store) > self._max_entries:
+                self._store.popitem(last=False)
+
+    def invalidate(self, path: str | None = None) -> None:
+        with self._lock:
+            if path is None:
+                self._store.clear()
+                return
+            self._store.pop(path, None)
+            prefix = "/" if path == "/" else f"{path}/"
+            stale = [k for k in self._store if k.startswith(prefix)]
+            for key in stale:
+                self._store.pop(key, None)
+
+
 class FtpNasClient:
-    """Thread-safe, per-request FTP client for the router NAS."""
+    """Thread-safe FTP client with connection pooling and directory listing cache."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        cache_ttl: int = 45,
+        pool_size: int = 3,
+        pool_idle_seconds: int = 45,
+    ) -> None:
         self._settings = settings
+        self._cache = _DirectoryCache(ttl_seconds=cache_ttl)
+        self._pool_size = pool_size
+        self._pool_idle_seconds = pool_idle_seconds
+        self._pool_lock = threading.Lock()
+        self._pool: list[tuple[float, ftplib.FTP]] = []
+        self._mlsd_supported: bool | None = None
 
-    @contextmanager
-    def _connect(self) -> Iterator[ftplib.FTP]:
+    def _open_new_connection(self) -> ftplib.FTP:
         ftp: ftplib.FTP = (
             ftplib.FTP_TLS(timeout=self._settings.ftp_timeout)
             if self._settings.ftp_tls
             else ftplib.FTP(timeout=self._settings.ftp_timeout)
         )
-        try:
-            ftp.connect(self._settings.ftp_host, self._settings.ftp_port)
-            ftp.login(self._settings.ftp_username, self._settings.ftp_password)
-            if isinstance(ftp, ftplib.FTP_TLS):
-                ftp.prot_p()
-            ftp.set_pasv(self._settings.ftp_passive)
-            ftp.encoding = "utf-8"
-            yield ftp
-        finally:
-            try:
-                ftp.quit()
-            except Exception:
-                ftp.close()
+        ftp.connect(self._settings.ftp_host, self._settings.ftp_port)
+        ftp.login(self._settings.ftp_username, self._settings.ftp_password)
+        if isinstance(ftp, ftplib.FTP_TLS):
+            ftp.prot_p()
+        ftp.set_pasv(self._settings.ftp_passive)
+        ftp.encoding = "utf-8"
+        return ftp
 
-    def list_dir(self, raw_path: str | None) -> tuple[str, list[FtpEntry]]:
-        """List directory contents sorted with folders first."""
-        path = normalize_remote_path(raw_path, self._settings.ftp_base_path)
+    def _borrow_connection(self) -> ftplib.FTP:
+        now = time.monotonic()
+        while True:
+            candidate: ftplib.FTP | None = None
+            with self._pool_lock:
+                while self._pool:
+                    last_used, ftp = self._pool.pop()
+                    if now - last_used <= self._pool_idle_seconds:
+                        candidate = ftp
+                        break
+                    self._safe_close(ftp)
+            if candidate is None:
+                return self._open_new_connection()
+            try:
+                candidate.voidcmd("NOOP")
+                return candidate
+            except Exception:
+                self._safe_close(candidate)
+
+    def _release_connection(self, ftp: ftplib.FTP, healthy: bool) -> None:
+        if not healthy:
+            self._safe_close(ftp)
+            return
+        now = time.monotonic()
+        with self._pool_lock:
+            if len(self._pool) < self._pool_size:
+                self._pool.append((now, ftp))
+                return
+        self._safe_close(ftp)
+
+    @staticmethod
+    def _safe_close(ftp: ftplib.FTP) -> None:
+        try:
+            ftp.quit()
+        except Exception:
+            try:
+                ftp.close()
+            except Exception:
+                pass
+
+    @contextmanager
+    def _connect(self) -> Iterator[ftplib.FTP]:
+        ftp = self._borrow_connection()
+        healthy = False
+        try:
+            yield ftp
+            healthy = True
+        finally:
+            self._release_connection(ftp, healthy=healthy)
+
+    def _fetch_mlsd(self, ftp: ftplib.FTP, path: str) -> list[FtpEntry]:
         entries: list[FtpEntry] = []
+        for name, facts in ftp.mlsd(path):
+            if name in {".", ".."}:
+                continue
+            entry_type = facts.get("type", "").lower()
+            if entry_type in {"cdir", "pdir"}:
+                continue
+            is_dir = entry_type == "dir"
+            size = 0 if is_dir else int(facts.get("size", 0) or 0)
+            entries.append(
+                FtpEntry(
+                    name=name,
+                    path=posixpath.join(path, name),
+                    is_dir=is_dir,
+                    size=size,
+                    modified=_format_mlsd_time(facts.get("modify")),
+                )
+            )
+        return entries
+
+    def _fetch_list(self, ftp: ftplib.FTP, path: str) -> list[FtpEntry]:
+        lines: list[str] = []
+        ftp.cwd(path)
+        ftp.retrlines("LIST", lines.append)
+        entries: list[FtpEntry] = []
+        for line in lines:
+            parsed = parse_list_line(line, path)
+            if parsed is not None:
+                entries.append(parsed)
+        return entries
+
+    def list_dir(
+        self,
+        raw_path: str | None,
+        force_refresh: bool = False,
+    ) -> tuple[str, list[FtpEntry]]:
+        """List directory contents sorted with folders first (cached by TTL)."""
+        path = normalize_remote_path(raw_path, self._settings.ftp_base_path)
+        if not force_refresh:
+            cached = self._cache.get(path)
+            if cached is not None:
+                return path, cached
 
         with self._connect() as ftp:
-            try:
-                for name, facts in ftp.mlsd(path):
-                    if name in {".", ".."}:
-                        continue
-                    entry_type = facts.get("type", "").lower()
-                    if entry_type in {"cdir", "pdir"}:
-                        continue
-                    is_dir = entry_type == "dir"
-                    size = 0 if is_dir else int(facts.get("size", 0) or 0)
-                    entries.append(
-                        FtpEntry(
-                            name=name,
-                            path=posixpath.join(path, name),
-                            is_dir=is_dir,
-                            size=size,
-                            modified=_format_mlsd_time(facts.get("modify")),
-                        )
-                    )
-            except ftplib.error_perm:
-                lines: list[str] = []
-                ftp.cwd(path)
-                ftp.retrlines("LIST", lines.append)
-                for line in lines:
-                    parsed = parse_list_line(line, path)
-                    if parsed is not None:
-                        entries.append(parsed)
+            if self._mlsd_supported is False:
+                entries = self._fetch_list(ftp, path)
+            else:
+                try:
+                    entries = self._fetch_mlsd(ftp, path)
+                    self._mlsd_supported = True
+                except ftplib.error_perm:
+                    self._mlsd_supported = False
+                    entries = self._fetch_list(ftp, path)
 
         entries.sort(key=lambda item: (not item.is_dir, item.name.lower()))
+        self._cache.set(path, entries)
         return path, entries
 
     def stream_download(self, raw_path: str) -> tuple[str, Iterator[bytes]]:
@@ -236,6 +358,7 @@ class FtpNasClient:
         remote_path = posixpath.join(directory, safe_name)
         with self._connect() as ftp:
             ftp.storbinary(f"STOR {remote_path}", file_obj, blocksize=65536)
+        self._cache.invalidate(directory)
         return remote_path
 
     def create_dir(self, raw_dir: str | None, folder_name: str) -> str:
@@ -245,6 +368,7 @@ class FtpNasClient:
         target = posixpath.join(parent, safe_name)
         with self._connect() as ftp:
             ftp.mkd(target)
+        self._cache.invalidate(parent)
         return target
 
     def rename_item(self, raw_path: str, new_name: str) -> str:
@@ -257,6 +381,7 @@ class FtpNasClient:
         destination = posixpath.join(parent, safe_name)
         with self._connect() as ftp:
             ftp.rename(source, destination)
+        self._cache.invalidate(parent)
         return destination
 
     def delete_item(self, raw_path: str, is_dir: bool) -> None:
@@ -264,8 +389,10 @@ class FtpNasClient:
         target = normalize_remote_path(raw_path, self._settings.ftp_base_path)
         if target == "/" or target == self._settings.ftp_base_path:
             raise InvalidPathError("Cannot delete root directory.")
+        parent = posixpath.dirname(target) or "/"
         with self._connect() as ftp:
             if is_dir:
                 ftp.rmd(target)
             else:
                 ftp.delete(target)
+        self._cache.invalidate(parent)

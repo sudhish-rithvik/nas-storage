@@ -48,6 +48,10 @@
   const DOC_EXTS = new Set(["doc", "docx", "rtf", "odt"]);
   const ARCHIVE_EXTS = new Set(["zip", "rar", "7z", "tar", "gz"]);
 
+  const MAX_THUMBNAIL_BYTES = 3 * 1024 * 1024;
+  const MAX_CONCURRENT_THUMBS = 2;
+  const PAGE_SIZE = 100;
+
   const SVG_ICONS = {
     folder: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>',
     image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>',
@@ -68,8 +72,14 @@
 
   let currentPath = "/";
   let currentEntries = [];
+  let visibleLimit = PAGE_SIZE;
   let viewMode = localStorage.getItem("balas_home_view") || "grid";
   let toastTimer = null;
+
+  const folderCache = new Map();
+  let thumbObserver = null;
+  let thumbQueue = [];
+  let activeThumbLoads = 0;
 
   function getExt(name) {
     const idx = name.lastIndexOf(".");
@@ -148,6 +158,99 @@
     const open = typeof forceOpen === "boolean" ? forceOpen : isHidden;
     newDropdown.classList.toggle("hidden", !open);
     newBtn.setAttribute("aria-expanded", String(open));
+  }
+
+  function resetThumbnailQueue() {
+    if (thumbObserver) {
+      thumbObserver.disconnect();
+      thumbObserver = null;
+    }
+    thumbQueue = [];
+    activeThumbLoads = 0;
+  }
+
+  function pumpThumbnailQueue() {
+    while (activeThumbLoads < MAX_CONCURRENT_THUMBS && thumbQueue.length > 0) {
+      const task = thumbQueue.shift();
+      if (!task.container.isConnected) continue;
+      activeThumbLoads += 1;
+
+      const img = new Image();
+      img.alt = task.name;
+      img.onload = () => {
+        activeThumbLoads -= 1;
+        if (task.container.isConnected) {
+          task.container.innerHTML = "";
+          task.container.appendChild(img);
+        }
+        pumpThumbnailQueue();
+      };
+      img.onerror = () => {
+        activeThumbLoads -= 1;
+        pumpThumbnailQueue();
+      };
+      img.src = task.src;
+    }
+  }
+
+  function scheduleLazyThumbnail(container, file) {
+    const task = {
+      container,
+      name: file.name,
+      src: `/api/preview?path=${encodeURIComponent(file.path)}`,
+    };
+    if (!("IntersectionObserver" in window)) {
+      thumbQueue.push(task);
+      pumpThumbnailQueue();
+      return;
+    }
+    if (!thumbObserver) {
+      thumbObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            thumbObserver.unobserve(entry.target);
+            if (entry.target._thumbTask) {
+              thumbQueue.push(entry.target._thumbTask);
+              delete entry.target._thumbTask;
+            }
+          }
+          pumpThumbnailQueue();
+        },
+        { rootMargin: "160px" }
+      );
+    }
+    container._thumbTask = task;
+    thumbObserver.observe(container);
+  }
+
+  function renderSkeleton() {
+    contentArea.innerHTML = "";
+    const folderHead = document.createElement("div");
+    folderHead.className = "section-heading";
+    folderHead.textContent = "Folders";
+
+    const folderGrid = document.createElement("div");
+    folderGrid.className = "folder-grid";
+    for (let i = 0; i < 4; i++) {
+      const box = document.createElement("div");
+      box.className = "skeleton-box skeleton-folder";
+      folderGrid.appendChild(box);
+    }
+
+    const fileHead = document.createElement("div");
+    fileHead.className = "section-heading";
+    fileHead.textContent = "Files";
+
+    const fileGrid = document.createElement("div");
+    fileGrid.className = "file-grid";
+    for (let i = 0; i < 4; i++) {
+      const box = document.createElement("div");
+      box.className = "skeleton-box skeleton-card";
+      fileGrid.appendChild(box);
+    }
+
+    contentArea.append(folderHead, folderGrid, fileHead, fileGrid);
   }
 
   async function apiJson(url, options = {}) {
@@ -239,12 +342,14 @@
     return visible;
   }
 
-  function renderGridView(folders, files) {
+  function renderGridView(folders, files, hasMore) {
     contentArea.innerHTML = "";
     if (!folders.length && !files.length) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = searchInput.value.trim() ? "No matching files or folders." : "This folder is empty. Drag files here or click + New to upload.";
+      empty.textContent = searchInput.value.trim()
+        ? "No matching files or folders."
+        : "This folder is empty. Drag files here or click + New to upload.";
       contentArea.appendChild(empty);
       return;
     }
@@ -309,17 +414,14 @@
         const thumb = document.createElement("div");
         thumb.className = "file-card-thumb";
         thumb.addEventListener("click", () => openPreview(file));
-        if (category === "image") {
-          const img = document.createElement("img");
-          img.src = `/api/preview?path=${encodeURIComponent(file.path)}`;
-          img.alt = file.name;
-          img.loading = "lazy";
-          thumb.appendChild(img);
-        } else {
-          const iconWrap = document.createElement("span");
-          iconWrap.className = `file-thumb-icon icon-${category}`;
-          iconWrap.innerHTML = SVG_ICONS[category] || SVG_ICONS.file;
-          thumb.appendChild(iconWrap);
+
+        const iconWrap = document.createElement("span");
+        iconWrap.className = `file-thumb-icon icon-${category}`;
+        iconWrap.innerHTML = SVG_ICONS[category] || SVG_ICONS.file;
+        thumb.appendChild(iconWrap);
+
+        if (category === "image" && (file.size || 0) <= MAX_THUMBNAIL_BYTES) {
+          scheduleLazyThumbnail(thumb, file);
         }
 
         const footer = document.createElement("div");
@@ -341,9 +443,13 @@
       }
       contentArea.appendChild(fileGrid);
     }
+
+    if (hasMore) {
+      appendShowMoreButton();
+    }
   }
 
-  function renderListView(entries) {
+  function renderListView(entries, hasMore) {
     contentArea.innerHTML = "";
     if (!entries.length) {
       const empty = document.createElement("div");
@@ -414,18 +520,39 @@
 
     wrap.appendChild(table);
     contentArea.appendChild(wrap);
+    if (hasMore) {
+      appendShowMoreButton();
+    }
+  }
+
+  function appendShowMoreButton() {
+    const wrap = document.createElement("div");
+    wrap.className = "show-more-wrap";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-outline";
+    btn.textContent = "Show more items";
+    btn.addEventListener("click", () => {
+      visibleLimit += PAGE_SIZE;
+      renderEntries();
+    });
+    wrap.appendChild(btn);
+    contentArea.appendChild(wrap);
   }
 
   function renderEntries() {
-    const visible = getFilteredAndSortedEntries();
-    const folders = visible.filter((item) => item.is_dir);
-    const files = visible.filter((item) => !item.is_dir);
+    resetThumbnailQueue();
+    const allVisible = getFilteredAndSortedEntries();
+    const sliced = allVisible.slice(0, visibleLimit);
+    const hasMore = allVisible.length > visibleLimit;
+    const folders = sliced.filter((item) => item.is_dir);
+    const files = sliced.filter((item) => !item.is_dir);
 
     renderSidebarFolders(currentEntries.filter((item) => item.is_dir && !HIDDEN_SYSTEM_NAMES.has(item.name)));
     if (viewMode === "list") {
-      renderListView(visible);
+      renderListView(sliced, hasMore);
     } else {
-      renderGridView(folders, files);
+      renderGridView(folders, files, hasMore);
     }
   }
 
@@ -529,17 +656,46 @@
     previewBody.innerHTML = "";
   }
 
-  async function loadDirectory(path) {
-    setStatus("Loading folder...");
-    try {
-      const data = await apiJson(`/api/files?path=${encodeURIComponent(path)}`);
-      currentPath = data.path;
-      currentEntries = data.entries;
+  async function loadDirectory(path, { forceRefresh = false } = {}) {
+    visibleLimit = PAGE_SIZE;
+    const cached = !forceRefresh ? folderCache.get(path) : null;
+
+    if (cached) {
+      currentPath = path;
+      currentEntries = cached;
       renderBreadcrumbs();
       renderEntries();
       setStatus("");
+    } else {
+      currentPath = path;
+      renderBreadcrumbs();
+      renderSkeleton();
+      setStatus("");
+    }
+
+    try {
+      const refreshQuery = forceRefresh ? "&refresh=true" : "";
+      const data = await apiJson(`/api/files?path=${encodeURIComponent(path)}${refreshQuery}`);
+      const oldJson = cached ? JSON.stringify(cached) : null;
+      const newJson = JSON.stringify(data.entries);
+      folderCache.set(data.path, data.entries);
+
+      if (currentPath === path || currentPath === data.path) {
+        currentPath = data.path;
+        currentEntries = data.entries;
+        renderBreadcrumbs();
+        if (!cached || oldJson !== newJson) {
+          renderEntries();
+        }
+        setStatus("");
+      }
     } catch (err) {
-      setStatus(`Error: ${err.message}`, true);
+      if (!cached) {
+        contentArea.innerHTML = "";
+        setStatus(`Error: ${err.message}`, true);
+      } else {
+        showToast(`Background refresh failed: ${err.message}`);
+      }
     }
   }
 
@@ -597,8 +753,9 @@
       for (let i = 0; i < fileList.length; i++) {
         await uploadSingleFile(fileList[i], i, fileList.length);
       }
+      folderCache.delete(currentPath);
       showToast(`Uploaded ${fileList.length} file(s).`);
-      await loadDirectory(currentPath);
+      await loadDirectory(currentPath, { forceRefresh: true });
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -615,8 +772,9 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: currentPath, name: name.trim() }),
       });
+      folderCache.delete(currentPath);
       showToast(`Created folder "${name.trim()}".`);
-      await loadDirectory(currentPath);
+      await loadDirectory(currentPath, { forceRefresh: true });
     } catch (err) {
       showToast(err.message);
     }
@@ -631,8 +789,9 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: entry.path, new_name: newName.trim() }),
       });
+      folderCache.delete(currentPath);
       showToast(`Renamed to "${newName.trim()}".`);
-      await loadDirectory(currentPath);
+      await loadDirectory(currentPath, { forceRefresh: true });
     } catch (err) {
       showToast(err.message);
     }
@@ -647,16 +806,20 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: entry.path, is_dir: entry.is_dir }),
       });
+      folderCache.delete(currentPath);
       showToast(`Deleted "${entry.name}".`);
-      await loadDirectory(currentPath);
+      await loadDirectory(currentPath, { forceRefresh: true });
     } catch (err) {
       showToast(err.message);
     }
   }
 
-  searchInput.addEventListener("input", renderEntries);
+  searchInput.addEventListener("input", () => {
+    visibleLimit = PAGE_SIZE;
+    renderEntries();
+  });
   sortSelect.addEventListener("change", renderEntries);
-  refreshBtn.addEventListener("click", () => loadDirectory(currentPath));
+  refreshBtn.addEventListener("click", () => loadDirectory(currentPath, { forceRefresh: true }));
 
   gridViewBtn.addEventListener("click", () => {
     viewMode = "grid";

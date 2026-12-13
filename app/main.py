@@ -1,22 +1,25 @@
 """FastAPI application for the password-protected NAS web interface."""
 
 import ftplib
+import hashlib
 import hmac
+import json
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 from app.auth import (
-    LoginRateLimiter,
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
     SessionData,
     SessionManager,
+    SlidingWindowRateLimiter,
     verify_csrf_token,
     verify_password,
 )
@@ -102,9 +105,11 @@ def create_app(
     cfg = settings or load_settings()
     nas_client = ftp_client or FtpNasClient(cfg)
     sessions = SessionManager(cfg.session_secret)
-    rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
+    login_limiter = SlidingWindowRateLimiter(max_attempts=5, window_seconds=300)
+    api_limiter = SlidingWindowRateLimiter(max_attempts=180, window_seconds=60)
 
     app = FastAPI(title="Bala's Home", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
 
     @app.middleware("http")
@@ -116,6 +121,11 @@ def create_app(
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         if cfg.cookie_secure:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        if request.url.path.startswith("/static/"):
+            if "v=" in request.url.query:
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                response.headers["Cache-Control"] = "public, max-age=3600"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "style-src 'self' 'unsafe-inline'; "
@@ -138,6 +148,11 @@ def create_app(
         session = get_current_session(request)
         if session is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+        if not api_limiter.allow_and_record(_client_ip(request)):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded. Please slow down.",
+            )
         return session
 
     def require_csrf(request: Request, session: SessionData) -> None:
@@ -166,7 +181,7 @@ def create_app(
         password: str = Form(...),
     ) -> Response:
         ip = _client_ip(request)
-        if rate_limiter.is_blocked(ip):
+        if login_limiter.is_blocked(ip):
             return templates.TemplateResponse(
                 request,
                 "login.html",
@@ -178,7 +193,7 @@ def create_app(
             )
 
         if not _verify_login_credentials(cfg, username, password):
-            rate_limiter.record_failure(ip)
+            login_limiter.record_failure(ip)
             return templates.TemplateResponse(
                 request,
                 "login.html",
@@ -186,7 +201,7 @@ def create_app(
                 status_code=status.HTTP_401_UNAUTHORIZED,
             )
 
-        rate_limiter.clear(ip)
+        login_limiter.clear(ip)
         token, _ = sessions.create_token(cfg.app_username)
         response = RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
         response.set_cookie(
@@ -225,11 +240,13 @@ def create_app(
 
     @app.get("/api/files")
     def list_files(
+        request: Request,
         path: str = "/",
+        refresh: bool = False,
         session: SessionData = Depends(require_api_session),
-    ) -> JSONResponse:
+    ) -> Response:
         try:
-            normalized_path, entries = nas_client.list_dir(path)
+            normalized_path, entries = nas_client.list_dir(path, force_refresh=refresh)
         except InvalidPathError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         except FTP_ERRORS as exc:
@@ -238,12 +255,25 @@ def create_app(
                 detail=f"Failed to connect to NAS FTP server: {exc}",
             ) from exc
 
-        return JSONResponse(
-            {
-                "path": normalized_path,
-                "entries": [entry.to_dict() for entry in entries],
-            }
+        payload = {
+            "path": normalized_path,
+            "entries": [entry.to_dict() for entry in entries],
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        ).hexdigest()[:16]
+        etag = f'W/"{digest}"'
+        cache_control = (
+            "no-cache"
+            if refresh
+            else "private, max-age=15, stale-while-revalidate=30"
         )
+        headers = {"ETag": etag, "Cache-Control": cache_control}
+
+        if not refresh and request.headers.get("if-none-match") == etag:
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+
+        return JSONResponse(payload, headers=headers)
 
     @app.get("/api/download")
     def download_file(
@@ -287,7 +317,7 @@ def create_app(
         encoded_name = quote(filename)
         headers = {
             "Content-Disposition": f"{disposition}; filename*=UTF-8''{encoded_name}",
-            "Cache-Control": "no-store",
+            "Cache-Control": "private, max-age=600" if is_inline_safe else "no-store",
             "X-Content-Type-Options": "nosniff",
         }
         return StreamingResponse(stream, media_type=media_type, headers=headers)

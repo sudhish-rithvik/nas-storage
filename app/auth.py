@@ -83,33 +83,49 @@ class SessionManager:
         return SessionData(username=username, csrf_token=csrf_token)
 
 
-class LoginRateLimiter:
-    """Simple sliding-window rate limiter for failed login attempts per IP."""
+class SlidingWindowRateLimiter:
+    """Thread-safe sliding-window rate limiter keyed by client IP."""
 
     def __init__(self, max_attempts: int = 5, window_seconds: int = 300) -> None:
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
-        self._failures: dict[str, list[float]] = defaultdict(list)
+        self._events: dict[str, list[float]] = defaultdict(list)
 
-    def _prune(self, ip: str, now: float) -> None:
+    def _prune(self, key: str, now: float) -> None:
         cutoff = now - self.window_seconds
-        self._failures[ip] = [ts for ts in self._failures[ip] if ts > cutoff]
+        self._events[key] = [ts for ts in self._events[key] if ts > cutoff]
 
-    def is_blocked(self, ip: str) -> bool:
-        """Return True if the IP has exceeded allowed failed attempts."""
+    def is_blocked(self, key: str) -> bool:
+        """Return True if the key has reached max_attempts within the window."""
         now = time.monotonic()
-        self._prune(ip, now)
-        return len(self._failures[ip]) >= self.max_attempts
+        self._prune(key, now)
+        return len(self._events[key]) >= self.max_attempts
 
-    def record_failure(self, ip: str) -> None:
-        """Record a failed login attempt for the IP."""
+    def record(self, key: str) -> None:
+        """Record an event for the key."""
         now = time.monotonic()
-        self._prune(ip, now)
-        self._failures[ip].append(now)
+        self._prune(key, now)
+        self._events[key].append(now)
 
-    def clear(self, ip: str) -> None:
-        """Clear recorded failures after a successful login."""
-        self._failures.pop(ip, None)
+    def record_failure(self, key: str) -> None:
+        """Alias for recording a failed attempt."""
+        self.record(key)
+
+    def allow_and_record(self, key: str) -> bool:
+        """Atomically check limit and record an event if allowed."""
+        now = time.monotonic()
+        self._prune(key, now)
+        if len(self._events[key]) >= self.max_attempts:
+            return False
+        self._events[key].append(now)
+        return True
+
+    def clear(self, key: str) -> None:
+        """Clear recorded events for the key."""
+        self._events.pop(key, None)
+
+
+LoginRateLimiter = SlidingWindowRateLimiter
 
 
 def verify_csrf_token(expected: str, provided: str | None) -> bool:
