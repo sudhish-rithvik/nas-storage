@@ -3,6 +3,7 @@
 import ftplib
 import hmac
 import json
+import logging
 from pathlib import Path
 import posixpath
 import re
@@ -13,6 +14,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
+
+logger = logging.getLogger("nas_drive")
 
 from app.auth import (
     LoginRateLimiter,
@@ -141,6 +144,17 @@ def create_app(
 
     app = FastAPI(title="NAS Drive", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+        session = sessions.verify_token(request.cookies.get(SESSION_COOKIE_NAME))
+        detail = (
+            f"Server error ({type(exc).__name__}): {str(exc)[:200]}"
+            if session is not None and request.url.path.startswith("/api/")
+            else "Internal server error."
+        )
+        return JSONResponse(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, content={"detail": detail})
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next) -> Response:

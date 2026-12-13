@@ -167,6 +167,8 @@ class FtpNasClient:
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
+        self._supports_mlsd: bool | None = None
+        self._mlsd_lock = threading.Lock()
 
     @contextmanager
     def _connect(self) -> Iterator[ftplib.FTP]:
@@ -196,34 +198,73 @@ class FtpNasClient:
             except Exception:
                 ftp.close()
 
+    def _check_mlsd_support(self, ftp: ftplib.FTP) -> bool:
+        with self._mlsd_lock:
+            if self._supports_mlsd is not None:
+                return self._supports_mlsd
+        supported = False
+        try:
+            feat_resp = ftp.sendcmd("FEAT")
+            supported = "MLSD" in feat_resp.upper()
+        except ftplib.all_errors:
+            supported = False
+        with self._mlsd_lock:
+            self._supports_mlsd = supported
+        return supported
+
+    def _retr_list_lines(self, ftp: ftplib.FTP) -> list[str]:
+        ftp.voidcmd("TYPE A")
+        chunks: list[bytes] = []
+        with ftp.transfercmd("LIST") as conn:
+            while True:
+                data = conn.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+            if isinstance(conn, ssl.SSLSocket):
+                conn.unwrap()
+        ftp.voidresp()
+        raw = b"".join(chunks)
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1", errors="replace")
+        return text.splitlines()
+
     def _list_dir_with_conn(self, ftp: ftplib.FTP, path: str) -> list[FtpEntry]:
         entries: list[FtpEntry] = []
-        try:
-            for name, facts in ftp.mlsd(path):
-                if name in {".", ".."}:
-                    continue
-                entry_type = facts.get("type", "").lower()
-                if entry_type in {"cdir", "pdir"}:
-                    continue
-                is_dir = entry_type == "dir"
-                size = 0 if is_dir else int(facts.get("size", 0) or 0)
-                entries.append(
-                    FtpEntry(
-                        name=name,
-                        path=posixpath.join(path, name),
-                        is_dir=is_dir,
-                        size=size,
-                        modified=_format_mlsd_time(facts.get("modify")),
+        use_mlsd = self._check_mlsd_support(ftp)
+
+        if use_mlsd:
+            try:
+                for name, facts in ftp.mlsd(path):
+                    if name in {".", ".."}:
+                        continue
+                    entry_type = facts.get("type", "").lower()
+                    if entry_type in {"cdir", "pdir"}:
+                        continue
+                    is_dir = entry_type == "dir"
+                    size = 0 if is_dir else int(facts.get("size", 0) or 0)
+                    entries.append(
+                        FtpEntry(
+                            name=name,
+                            path=posixpath.join(path, name),
+                            is_dir=is_dir,
+                            size=size,
+                            modified=_format_mlsd_time(facts.get("modify")),
+                        )
                     )
-                )
-        except ftplib.error_perm:
-            lines: list[str] = []
-            ftp.cwd(path)
-            ftp.retrlines("LIST", lines.append)
-            for line in lines:
-                parsed = parse_list_line(line, path)
-                if parsed is not None:
-                    entries.append(parsed)
+                entries.sort(key=lambda item: (not item.is_dir, item.name.lower()))
+                return entries
+            except ftplib.error_perm:
+                with self._mlsd_lock:
+                    self._supports_mlsd = False
+
+        ftp.cwd(path)
+        for line in self._retr_list_lines(ftp):
+            parsed = parse_list_line(line, path)
+            if parsed is not None:
+                entries.append(parsed)
 
         entries.sort(key=lambda item: (not item.is_dir, item.name.lower()))
         return entries
