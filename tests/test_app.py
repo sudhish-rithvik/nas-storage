@@ -1,5 +1,6 @@
 """Tests for auth, path sanitization, CSRF, rate limiting, and FTP endpoints."""
 
+import ftplib
 import io
 import re
 from fastapi.testclient import TestClient
@@ -192,3 +193,17 @@ def test_authenticated_crud_and_csrf_protection():
     )
     assert delete_resp.status_code == 200
     assert fake_ftp.deleted == [("/renamed.txt", False)]
+
+
+def test_ftp_error_returns_502_not_500():
+    class FailingFtpClient(FakeFtpClient):
+        def list_dir(self, raw_path: str | None):
+            raise ftplib.error_temp("425 Can't open data connection.")
+
+    app = create_app(settings=_make_settings(), ftp_client=FailingFtpClient())
+    client = TestClient(app)
+    _login_and_get_csrf(client)
+
+    resp = client.get("/api/files?path=/")
+    assert resp.status_code == 502
+    assert "425 Can't open data connection" in resp.json()["detail"]

@@ -24,6 +24,7 @@ from app.config import Settings, load_settings
 from app.ftp_client import FtpNasClient, InvalidPathError
 
 APP_DIR = Path(__file__).resolve().parent
+FTP_ERRORS = (*ftplib.all_errors, OSError)
 templates = Jinja2Templates(directory=str(APP_DIR / "templates"))
 
 
@@ -192,7 +193,7 @@ def create_app(
             normalized_path, entries = nas_client.list_dir(path)
         except InvalidPathError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        except (ftplib.all_errors, OSError) as exc:
+        except FTP_ERRORS as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Failed to connect to NAS FTP server: {exc}",
@@ -214,7 +215,7 @@ def create_app(
             filename, stream = nas_client.stream_download(path)
         except InvalidPathError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        except (ftplib.all_errors, OSError) as exc:
+        except FTP_ERRORS as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Failed to download file from NAS: {exc}",
@@ -241,7 +242,7 @@ def create_app(
             remote_path = nas_client.upload_file(path, file.filename, file.file)
         except InvalidPathError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        except (ftplib.all_errors, OSError) as exc:
+        except FTP_ERRORS as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Failed to upload file to NAS: {exc}",
@@ -262,7 +263,7 @@ def create_app(
             created_path = nas_client.create_dir(body.path, body.name)
         except InvalidPathError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        except (ftplib.all_errors, OSError) as exc:
+        except FTP_ERRORS as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Failed to create folder on NAS: {exc}",
@@ -280,7 +281,7 @@ def create_app(
             renamed_path = nas_client.rename_item(body.path, body.new_name)
         except InvalidPathError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        except (ftplib.all_errors, OSError) as exc:
+        except FTP_ERRORS as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Failed to rename item on NAS: {exc}",
@@ -298,7 +299,7 @@ def create_app(
             nas_client.delete_item(body.path, body.is_dir)
         except InvalidPathError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        except (ftplib.all_errors, OSError) as exc:
+        except FTP_ERRORS as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Failed to delete item on NAS: {exc}",
